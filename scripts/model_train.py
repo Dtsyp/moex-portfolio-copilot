@@ -1,4 +1,4 @@
-"""Train and evaluate the pinned HW3 development experiment using local data."""
+"""Train and evaluate the pinned HW3 development experiment from the pinned HW2 snapshot."""
 
 import argparse
 import sys
@@ -17,9 +17,27 @@ def main():
         action="store_true",
         help="Refit every fold twice and compare all scores and choices.",
     )
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument(
+        "--offline",
+        dest="offline",
+        action="store_true",
+        help="Restore missing processed tables from the local raw cache (default).",
+    )
+    source.add_argument(
+        "--online",
+        dest="offline",
+        action="store_false",
+        help="Allow fetching missing raw responses when the pinned processed collection is absent.",
+    )
+    parser.set_defaults(offline=True)
     args = parser.parse_args()
     run = run_experiment(
-        ROOT, ROOT / "reports/modeling", ROOT / "data/modeling", args.verify_repeat
+        ROOT,
+        ROOT / "reports/modeling",
+        ROOT / "data/modeling",
+        args.verify_repeat,
+        offline=args.offline,
     )
     print(
         f"Completed {run['outer_months']} months per horizon. Public metrics: reports/modeling/metrics.csv"

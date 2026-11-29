@@ -10,7 +10,6 @@ import platform
 import sys
 import tempfile
 import time
-from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -18,7 +17,8 @@ import numpy as np
 import pandas as pd
 from pandas.testing import assert_frame_equal
 
-from moex_portfolio.model_data import FEATURES, build_panel, verified_market
+from moex_portfolio.model_bootstrap import file_lock, prepare_market
+from moex_portfolio.model_data import FEATURES, build_panel
 from moex_portfolio.model_training import outer_calendar, walk_forward
 
 SCORES = ["ridge", "lightgbm", "momentum_12_1", "constant"]
@@ -136,38 +136,11 @@ def peak_mib():
     return round(peak / (1024**2 if sys.platform == "darwin" else 1024), 2)
 
 
-@contextmanager
-def publication_lock(private_root: Path):
-    # The OS releases this lock if the publisher is interrupted. Its path stays stable.
-    with (private_root / ".publish.lock").open("a+b") as stream:
-        if os.name == "nt":
-            import msvcrt
-
-            if stream.seek(0, os.SEEK_END) == 0:
-                stream.write(b"0")
-                stream.flush()
-            stream.seek(0)
-            msvcrt.locking(stream.fileno(), msvcrt.LK_LOCK, 1)
-            try:
-                yield
-            finally:
-                stream.seek(0)
-                msvcrt.locking(stream.fileno(), msvcrt.LK_UNLCK, 1)
-        else:
-            import fcntl
-
-            fcntl.flock(stream.fileno(), fcntl.LOCK_EX)
-            try:
-                yield
-            finally:
-                fcntl.flock(stream.fileno(), fcntl.LOCK_UN)
-
-
 def publish(output, reports, private_root, payload, run_id):
     """Publish the completion manifest last. An interrupted replacement has no valid new marker."""
     output.mkdir(parents=True, exist_ok=True)
     destination = private_root / run_id
-    with publication_lock(private_root):
+    with file_lock(private_root / ".publish.lock"):
         if not destination.exists():
             payload.rename(destination)
         else:
@@ -188,12 +161,19 @@ def publish(output, reports, private_root, payload, run_id):
         os.replace(reports / "run.json", marker)
 
 
-def run_experiment(root: Path, output: Path, private_root: Path, verify_repeat: bool):
+def run_experiment(
+    root: Path,
+    output: Path,
+    private_root: Path,
+    verify_repeat: bool,
+    *,
+    offline: bool = True,
+):
     start, cpu = time.perf_counter(), time.process_time()
     config_file = root / "configs/model.json"
     config = json.loads(config_file.read_text())
     panel = build_panel(
-        *verified_market(root, config["snapshot"]),
+        *prepare_market(root, config["snapshot"], offline=offline),
         horizons=tuple(config["horizons"]),
         universe_size=config["universe_size"],
         cohort_date=config["cohort_date"],

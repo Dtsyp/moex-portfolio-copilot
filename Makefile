@@ -18,9 +18,7 @@ lint:
 .PHONY: model model-offline
 
 model:
-	@test -f data/processed/collection.json || python scripts/download_data.py
-	python scripts/model_train.py --verify-repeat
+	python scripts/model_train.py --online --verify-repeat
 
 model-offline:
-	@test -f data/processed/collection.json || python scripts/download_data.py --offline
-	python scripts/model_train.py --verify-repeat
+	python scripts/model_train.py --offline --verify-repeat
