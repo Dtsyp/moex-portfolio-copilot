@@ -1,0 +1,139 @@
+{
+  "experiment": "hw3-fixed-cohort-price-v1",
+  "completed_at_utc": "2026-11-29T12:23:34.690775+00:00",
+  "config_sha256": "2e7100ce82d5fe6d7c1423bce3eff8105ae0faa5c2b11797598fe48dcdf5bc68",
+  "snapshot": {
+    "config_sha256": "7e4a2c4347ca7af2bd89d7bc1f48bf3c4671369c1dbad874b1c79cd3cda622e2",
+    "source_fingerprint": "1aeea35fd4d0662ef1c12816fa50f1202d7feffffe799e20e0d85f06b7843635",
+    "processed_sha256": {
+      "candles": "c0ba6d7179844df5fc88d71e4ffae9acdad788f52b391641f19828f41afe6b22",
+      "index_snapshots": "d475866e2ad2c58a5bd2387c24c9748b2076ac3f0f66aad95c6cfbaf65bf7307",
+      "history": "be201136ec688056d1a9af82945582d88e14b3780cb668f992e5cee10dffdd7d",
+      "benchmark": "03c1d2205c7fb0b9dbb37648564a033f138549aa7e3330a6663237d58807f18b",
+      "fx": "8a8eabfe5c484c1eb28129a5f14cd9bdf2673357deaa81cebea293a9b3d3ee84",
+      "key_rate": "2e48c87fd77e808895f5a8193da326b5e2a1abd1d58975c6b914f0e1cbb39b2a",
+      "news": "b351195bd9e2470de6103d3948a1cd17f1258e45b09dd593560cc5c2f1ec1546"
+    }
+  },
+  "config": {
+    "experiment": "hw3-fixed-cohort-price-v1",
+    "cohort_date": "2015-03-31",
+    "universe_size": 40,
+    "horizons": [
+      5,
+      20
+    ],
+    "outer_first_month": "2019-01",
+    "outer_last_month": "2024-12",
+    "inner_months": 12,
+    "seed": 20261129,
+    "threads": 2,
+    "ridge_alphas": [
+      10.0,
+      1.0
+    ],
+    "boosting": {
+      "leaves": [
+        7,
+        15
+      ],
+      "learning_rate": 0.05,
+      "min_data_in_leaf": 100,
+      "lambda_l2": 1.0,
+      "max_trees": 64,
+      "patience": 8
+    },
+    "repeat_atol": 1e-12
+  },
+  "features_in_order": [
+    "momentum_5",
+    "momentum_20",
+    "momentum_60",
+    "momentum_252",
+    "volatility_20",
+    "volatility_60",
+    "log_turnover_60",
+    "momentum_5_missing",
+    "momentum_20_missing",
+    "momentum_60_missing",
+    "momentum_252_missing",
+    "volatility_20_missing",
+    "volatility_60_missing",
+    "log_turnover_60_missing"
+  ],
+  "calendar": "Observed MCFTR sessions",
+  "first_external_date": "2019-01-03",
+  "last_external_date": "2024-12-30",
+  "outer_months": 72,
+  "population": {
+    "cohort": 50,
+    "calendar_dates": 2508,
+    "outer_dates": 1500,
+    "per_horizon": {
+      "5": {
+        "selected_rows": 59272,
+        "labels": 58727,
+        "core_dates": 1488,
+        "anchor_core_dates": 298
+      },
+      "20": {
+        "selected_rows": 59272,
+        "labels": 57384,
+        "core_dates": 1458,
+        "anchor_core_dates": 73
+      }
+    }
+  },
+  "fit_counts_per_pass": {
+    "lightgbm": 432,
+    "ridge": 432
+  },
+  "refit_status": {
+    "ok": 288
+  },
+  "reproduction": {
+    "verified": true,
+    "keys": 118544,
+    "fold_attempts": 864,
+    "max_abs_score_difference": {
+      "ridge": 0.0,
+      "lightgbm": 0.0,
+      "momentum_12_1": 0.0,
+      "constant": 0.0
+    },
+    "atol": 1e-12,
+    "rtol": 0
+  },
+  "private_run_id": "339b578184c4860d3a90ec62",
+  "oof_sha256": "b38d6a980c3d65e5d402ff883a46fc1a47b29ef0c390d2b45c8680eab99f2869",
+  "private_model_files": 288,
+  "private_bytes": 5527287,
+  "reports_sha256": {
+    "coverage.csv": "3cea4b7789a05d1f270120d132f358039efe5ffa80b0f611ba00f6bc3bb00342",
+    "folds.csv": "ab9a6dda3cca94c9efa3bda67756732508ae005459788da53d5cf98d80f89db7",
+    "inference.csv": "ea97c70ec915666eef3dca9439bdbe21fe03632a0603272f1fc609df9eb2394e",
+    "metrics.csv": "98aa77eb0f9676f36720f7dd1ecc3bd39ab2da76362a06739d2a6bfe573de46d"
+  },
+  "resources": {
+    "wall_seconds": 141.604,
+    "cpu_seconds": 190.086,
+    "training_seconds": 68.895,
+    "repeat_training_seconds": 67.686,
+    "peak_process_rss_mib": 749.71,
+    "logical_cpus_visible": 9,
+    "lightgbm_threads": 2,
+    "blas_threads": 1
+  },
+  "platform": "Linux-6.18.57-x86_64-with-glibc2.41",
+  "python": "3.12.14",
+  "versions": {
+    "numpy": "2.3.5",
+    "pandas": "2.2.3",
+    "scipy": "1.17.0",
+    "pyarrow": "26.0.1",
+    "scikit-learn": "1.8.0",
+    "lightgbm": "4.6.0",
+    "joblib": "1.5.3",
+    "threadpoolctl": "3.6.0"
+  }
+}
