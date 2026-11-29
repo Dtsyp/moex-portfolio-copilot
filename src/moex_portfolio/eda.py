@@ -21,16 +21,19 @@ import pandas as pd
 DEVELOPMENT_START = pd.Timestamp("2015-01-01")
 DEVELOPMENT_END = pd.Timestamp("2024-12-31")
 ENTITY_PATTERNS = {
-    "SBER": r"\bсбер(?:банк\w*)?\b|\bsberp?\b",
-    "GAZP": r"\bгазпром\b|\bgazp\b",
+    "SBER": r"\bсбер(?:банк\w*|а|у|ом|е)?\b|\bsberp?\b",
+    "GAZP": r"\bгазпром(?:а|у|ом|е)?\b|\bgazp\b",
     "LKOH": r"\bлукойл\w*\b|\blkoh\b",
     "GMKN": r"\bнорникел\w*\b|\bнорильск\w*\s+никел\w*\b|\bgmkn\b",
     "NVTK": r"\bноватэк\w*\b|\bnvtk\b",
     "ROSN": r"\bроснефт\w*\b|\brosn\b",
-    "MGNT": r"\bмагнит\b|\bmgnt\b",
+    "MGNT": r"\bмагнит(?:а|у|ом|е)?\b|\bmgnt\b",
     "YNDX_YDEX": r"\bяндекс\w*\b|\byndx\b|\bydex\b",
     "TCSG_T": r"\bтинькофф\w*\b|\btcs[g]?\b|\bт[- ]банк\w*\b",
-    "FIVE": r"\bx5\b|\bfive\b|\bпят[её]рочк\w*\b|\bперекр[её]сток\w*\b",
+    "FIVE": (
+        r"\bx5\b|\bfive\b|\bпят[её]рочк\w*\b"
+        r"|\bперекр[её]ст(?:ок\w*|к(?:а|у|ом|е))\b"
+    ),
 }
 ENTITY_TICKERS = {
     "YNDX_YDEX": ["YNDX", "YDEX"],
