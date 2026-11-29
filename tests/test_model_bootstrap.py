@@ -191,3 +191,79 @@ def test_conflicting_unmarked_processed_input_is_preserved_before_raw_promotion(
     assert not (checkout / "data/raw").exists()
     assert not (checkout / "reports/modeling/run.json").exists()
     assert manifest.read_bytes() == original
+
+
+def test_interrupted_raw_promotion_retries_to_the_same_complete_result(
+    release, monkeypatch
+):
+    checkout, reference, _, manifest, original, pins = release
+    # Independent reference run from the complete pinned inputs.
+    shutil.copytree(checkout / "configs", reference / "configs")
+    invoke(reference, "--offline", monkeypatch)
+    expected = json.loads((reference / "reports/modeling/run.json").read_text())
+
+    raw = checkout / "data/raw"
+    shutil.copytree(reference / "data/raw", raw)
+    metadata = sorted(raw.glob("*.json"))[0]
+    payload = metadata.with_suffix(".bin")
+    metadata.unlink()
+    payload.unlink()
+
+    rename = Path.rename
+
+    def interrupt_after_payload(source, destination):
+        if destination == metadata:
+            assert payload.is_file()
+            raise OSError("interrupted between raw payload and metadata")
+        return rename(source, destination)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(Path, "rename", interrupt_after_payload)
+        with pytest.raises(OSError, match="interrupted between raw"):
+            invoke(checkout, "--online", fault)
+    assert payload.is_file() and not metadata.exists()
+    assert not (checkout / "data/processed/collection.json").exists()
+    assert not (checkout / "reports/modeling/run.json").exists()
+    assert manifest.read_bytes() == original
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Retry requested a response already present in the cache")
+
+    monkeypatch.setattr(data, "urlopen", forbidden)
+    invoke(checkout, "--online", monkeypatch)
+    assert manifest.read_bytes() == original
+    for record in json.loads(original)["sources"]:
+        key = hashlib.sha256(record["url"].encode()).hexdigest()
+        assert file_sha(raw / f"{key}.bin") == record["sha256"]
+        assert json.loads((raw / f"{key}.json").read_bytes())["url"] == record["url"]
+        if key == metadata.stem:
+            assert json.loads(metadata.read_bytes()) == record
+    for name, digest in pins["processed_sha256"].items():
+        assert file_sha(checkout / f"data/processed/{name}.parquet") == digest
+    retried = json.loads((checkout / "reports/modeling/run.json").read_text())
+    for field in ("reports_sha256", "oof_sha256", "private_run_id", "reproduction"):
+        assert retried[field] == expected[field]
+
+
+@pytest.mark.parametrize(
+    ("only", "error"),
+    [(".bin", "Orphan raw payload differs"), (".json", "metadata has no payload")],
+)
+def test_unverifiable_partial_cache_is_preserved(release, monkeypatch, only, error):
+    checkout, reference, _, manifest, original, _ = release
+    raw = checkout / "data/raw"
+    raw.mkdir(parents=True)
+    sample = next((reference / "data/raw").glob("*" + only))
+    contents = sample.read_bytes()
+    if only == ".bin":
+        # Same size as genuine bytes; length alone cannot authorize reconstruction.
+        contents = bytes([contents[0] ^ 1]) + contents[1:]
+    existing = raw / sample.name
+    existing.write_bytes(contents)
+    with pytest.raises(ValueError, match=error):
+        invoke(checkout, "--online", monkeypatch)
+    assert list(raw.iterdir()) == [existing]
+    assert existing.read_bytes() == contents
+    assert not (checkout / "data/processed").exists()
+    assert not (checkout / "reports/modeling/run.json").exists()
+    assert manifest.read_bytes() == original

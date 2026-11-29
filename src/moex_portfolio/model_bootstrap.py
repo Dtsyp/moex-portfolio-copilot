@@ -12,7 +12,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from moex_portfolio.data import collect
+from moex_portfolio.data import collect, write_json
 from moex_portfolio.model_data import verified_market
 
 
@@ -79,10 +79,24 @@ def _stage_cache(raw: Path, staged: Path, sources: list[dict]):
     staged.mkdir(parents=True)
     for source in sources:
         key = hashlib.sha256(source["url"].encode()).hexdigest()
-        for suffix in (".bin", ".json"):
-            existing = raw / (key + suffix)
+        payload = staged / f"{key}.bin"
+        metadata = staged / f"{key}.json"
+        for destination in (payload, metadata):
+            existing = raw / destination.name
             if existing.is_file():
-                shutil.copyfile(existing, staged / existing.name)
+                shutil.copyfile(existing, destination)
+        if payload.is_file() and not metadata.is_file():
+            # Promotion moves .bin first. After an interruption the accepted record
+            # can restore its metadata only when the actual staged bytes match.
+            with payload.open("rb") as stream:
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            if payload.stat().st_size != source["bytes"] or digest != source["sha256"]:
+                raise ValueError(
+                    f"Orphan raw payload differs from pinned source: {key}"
+                )
+            write_json(metadata, source)
+        elif metadata.is_file() and not payload.is_file():
+            raise ValueError(f"Local raw metadata has no payload: {key}")
 
 
 def _promotion_plan(staged: Path, destination: Path):
