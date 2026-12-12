@@ -1,0 +1,2 @@
+# The HW3 run ID includes the SHA-256 of these exact bytes.
+configs/model.json text eol=lf
