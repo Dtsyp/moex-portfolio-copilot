@@ -22,3 +22,16 @@ model:
 
 model-offline:
 	python scripts/model_train.py --offline --verify-repeat
+
+.PHONY: serve-demo serve-historical
+
+serve-demo:
+	python scripts/serve.py --mode demo
+
+serve-historical:
+	python scripts/serve.py --mode historical
+
+.PHONY: load-test
+
+load-test:
+	python scripts/load_test.py --mode demo

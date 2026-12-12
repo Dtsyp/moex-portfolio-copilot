@@ -55,6 +55,7 @@
         ".github/workflows/*",
         "Makefile",
         ".pre-commit-config.yaml",
+        ".gitattributes",
         ".gitignore"
       ],
       "depends_on": [
@@ -69,15 +70,42 @@
         ]
       ]
     },
+    "inference": {
+      "paths": [
+        "src/moex_portfolio/inference.py",
+        "src/moex_portfolio/api.py",
+        "scripts/serve.py",
+        "scripts/load_test.py",
+        "tests/test_inference.py",
+        "tests/test_api.py",
+        "tests/test_load.py"
+      ],
+      "depends_on": [
+        "modeling"
+      ],
+      "slice_checks": [
+        [
+          "python",
+          "-m",
+          "pytest",
+          "-q",
+          "tests",
+          "-k",
+          "test_inference or test_api or test_load"
+        ]
+      ]
+    },
     "report": {
       "paths": [
         "README.md",
         "docs/**",
         "reports/model*/**",
-        "notebooks/*model*.ipynb"
+        "notebooks/*model*.ipynb",
+        "reports/inference/**"
       ],
       "depends_on": [
-        "modeling"
+        "modeling",
+        "inference"
       ],
       "slice_checks": [
         [

@@ -1,0 +1,252 @@
+{
+  "started_utc": "2026-12-12T18:16:28.847068+00:00",
+  "environment": {
+    "os": "Linux-6.18.64-x86_64-with-glibc2.41",
+    "cpu": "AMD EPYC 7763 64-Core Processor",
+    "logical_cpus": 9,
+    "affinity": [
+      0,
+      1
+    ],
+    "memory_bytes": 10451402752,
+    "cgroup_v2_cpu_max": null,
+    "cgroup_v2_memory_max": null,
+    "python": "3.12.16",
+    "packages": {
+      "fastapi": "0.141.1",
+      "uvicorn": "0.52.1",
+      "lightgbm": "4.6.0",
+      "httpx": "0.28.1",
+      "numpy": "2.3.5",
+      "matplotlib": "3.10.8"
+    }
+  },
+  "command": "python scripts/load_test.py --mode demo",
+  "target_per_trial": {
+    "clients": 4,
+    "max_p95_ms": 100,
+    "min_goodput_rps": 20,
+    "max_errors": 0
+  },
+  "server": {
+    "command": "python scripts/serve.py --mode demo",
+    "threads": {
+      "OMP_NUM_THREADS": "1",
+      "OPENBLAS_NUM_THREADS": "1",
+      "MKL_NUM_THREADS": "1"
+    },
+    "workers": 1,
+    "predict_threads": 1
+  },
+  "workload": {
+    "url": "http://127.0.0.1:8000/v1/scores",
+    "mode": "demo",
+    "date": "2024-12-30",
+    "items": 40,
+    "horizons": [
+      5,
+      20
+    ],
+    "clients": [
+      1,
+      4,
+      16
+    ],
+    "trials": 3,
+    "attempts_per_profile": 1200,
+    "attempts_per_horizon": 600,
+    "warmup_per_client": 20,
+    "timeout_s": 2.0,
+    "retries": 0,
+    "connections_per_client": 1,
+    "client_event_loops": 1
+  },
+  "startup_s": 5.393436817000065,
+  "run_id": "demo-721f2d33aaa67377b572b9d5",
+  "server_rss_ready_bytes": 279531520,
+  "profiles": [
+    {
+      "trial": 1,
+      "clients": 1,
+      "warmup_s": 0.09157385499997872,
+      "meets_target": null,
+      "attempts": 1200,
+      "duration_s": 3.7749637089998487,
+      "successes": 1200,
+      "errors": {
+        "timeout": 0,
+        "transport": 0,
+        "non_200": 0,
+        "wrong_body": 0
+      },
+      "error_rate": 0.0,
+      "goodput_rps": 317.8838506815558,
+      "p50_ms": 2.74315650005974,
+      "p95_ms": 5.592679800065523,
+      "p99_ms": 8.29297259994291
+    },
+    {
+      "trial": 1,
+      "clients": 4,
+      "warmup_s": 0.18473738600005163,
+      "meets_target": true,
+      "attempts": 1200,
+      "duration_s": 2.2250058199999785,
+      "successes": 1200,
+      "errors": {
+        "timeout": 0,
+        "transport": 0,
+        "non_200": 0,
+        "wrong_body": 0
+      },
+      "error_rate": 0.0,
+      "goodput_rps": 539.3244319693562,
+      "p50_ms": 6.414576999986821,
+      "p95_ms": 12.350330749973171,
+      "p99_ms": 19.19494645000667
+    },
+    {
+      "trial": 1,
+      "clients": 16,
+      "warmup_s": 0.5678832319999856,
+      "meets_target": null,
+      "attempts": 1200,
+      "duration_s": 1.8557594040000822,
+      "successes": 1200,
+      "errors": {
+        "timeout": 0,
+        "transport": 0,
+        "non_200": 0,
+        "wrong_body": 0
+      },
+      "error_rate": 0.0,
+      "goodput_rps": 646.6355484517037,
+      "p50_ms": 23.79023849994155,
+      "p95_ms": 34.80324214999654,
+      "p99_ms": 42.06351889989719
+    },
+    {
+      "trial": 2,
+      "clients": 1,
+      "warmup_s": 0.08628993000002083,
+      "meets_target": null,
+      "attempts": 1200,
+      "duration_s": 3.4949664880000455,
+      "successes": 1200,
+      "errors": {
+        "timeout": 0,
+        "transport": 0,
+        "non_200": 0,
+        "wrong_body": 0
+      },
+      "error_rate": 0.0,
+      "goodput_rps": 343.35093172429424,
+      "p50_ms": 2.5182945000779,
+      "p95_ms": 4.382441600137099,
+      "p99_ms": 9.350901769987557
+    },
+    {
+      "trial": 2,
+      "clients": 4,
+      "warmup_s": 0.13259710099987387,
+      "meets_target": true,
+      "attempts": 1200,
+      "duration_s": 1.8719565940000393,
+      "successes": 1200,
+      "errors": {
+        "timeout": 0,
+        "transport": 0,
+        "non_200": 0,
+        "wrong_body": 0
+      },
+      "error_rate": 0.0,
+      "goodput_rps": 641.0405048098967,
+      "p50_ms": 5.947302000095078,
+      "p95_ms": 8.058175050132371,
+      "p99_ms": 12.425539960120204
+    },
+    {
+      "trial": 2,
+      "clients": 16,
+      "warmup_s": 0.5085960430001251,
+      "meets_target": null,
+      "attempts": 1200,
+      "duration_s": 2.1392107520000536,
+      "successes": 1200,
+      "errors": {
+        "timeout": 0,
+        "transport": 0,
+        "non_200": 0,
+        "wrong_body": 0
+      },
+      "error_rate": 0.0,
+      "goodput_rps": 560.9545477826628,
+      "p50_ms": 26.728384499961066,
+      "p95_ms": 44.94438664996778,
+      "p99_ms": 74.8848614199369
+    },
+    {
+      "trial": 3,
+      "clients": 1,
+      "warmup_s": 0.07139049299985345,
+      "meets_target": null,
+      "attempts": 1200,
+      "duration_s": 3.3154177530000197,
+      "successes": 1200,
+      "errors": {
+        "timeout": 0,
+        "transport": 0,
+        "non_200": 0,
+        "wrong_body": 0
+      },
+      "error_rate": 0.0,
+      "goodput_rps": 361.94533823502536,
+      "p50_ms": 2.4434350000319682,
+      "p95_ms": 4.489471350120765,
+      "p99_ms": 6.563325939889637
+    },
+    {
+      "trial": 3,
+      "clients": 4,
+      "warmup_s": 0.16485566999995171,
+      "meets_target": true,
+      "attempts": 1200,
+      "duration_s": 2.383935862000044,
+      "successes": 1200,
+      "errors": {
+        "timeout": 0,
+        "transport": 0,
+        "non_200": 0,
+        "wrong_body": 0
+      },
+      "error_rate": 0.0,
+      "goodput_rps": 503.3692471043409,
+      "p50_ms": 6.431023000004643,
+      "p95_ms": 14.077118850104853,
+      "p99_ms": 22.562119079996105
+    },
+    {
+      "trial": 3,
+      "clients": 16,
+      "warmup_s": 0.5736817930001052,
+      "meets_target": null,
+      "attempts": 1200,
+      "duration_s": 1.970488922999948,
+      "successes": 1200,
+      "errors": {
+        "timeout": 0,
+        "transport": 0,
+        "non_200": 0,
+        "wrong_body": 0
+      },
+      "error_rate": 0.0,
+      "goodput_rps": 608.9859151164746,
+      "p50_ms": 24.534361500059276,
+      "p95_ms": 37.564532750047874,
+      "p99_ms": 46.91111722993582
+    }
+  ],
+  "server_rss_end_bytes": 280342528,
+  "server_cpu_s": 23.759999999999998,
+  "server_lifetime_s": 31.509612166999887
+}
