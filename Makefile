@@ -35,3 +35,17 @@ serve-historical:
 
 load-test:
 	python scripts/load_test.py --mode demo
+
+.PHONY: verify-demo verify-historical load-historical stress-historical
+
+verify-demo:
+	python scripts/verify_release.py --mode demo
+
+verify-historical:
+	python scripts/verify_release.py --mode historical
+
+load-historical:
+	python scripts/load_test.py --mode historical
+
+stress-historical:
+	python scripts/load_test.py --mode historical --stress

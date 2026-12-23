@@ -1,4 +1,4 @@
-"""Measure a fresh local demo over HTTP, then save aggregate results and plots."""
+"""Measure a fresh demo or historical server over HTTP and save only aggregates."""
 
 import argparse
 import asyncio
@@ -11,10 +11,12 @@ import subprocess
 import sys
 import time
 from collections import Counter
-from contextlib import AsyncExitStack
-from datetime import UTC, datetime
+from contextlib import AsyncExitStack, ExitStack, contextmanager
+from datetime import UTC, datetime, timedelta
 from importlib.metadata import version
+from itertools import pairwise
 from pathlib import Path
+from shutil import copy2
 from statistics import median
 from tempfile import TemporaryDirectory
 from uuid import uuid4
@@ -25,82 +27,152 @@ import psutil
 from matplotlib.figure import Figure
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
 ADDRESS = ("127.0.0.1", 8000)
 URL = "http://127.0.0.1:8000"
 ENDPOINT = "/v1/scores"
-DATE = "2024-12-30"
 HORIZONS = (5, 20)
 CLIENTS = (1, 4, 16)
 TRIALS = 3
 WARMUP = 20
 ATTEMPTS = 1200
+STRESS_CLIENTS = (16, 32, 64, 128, 256)
+STRESS_SECONDS = 30
 TIMEOUT = 2.0
+READY_TIMEOUT = 180
 ERRORS = ("timeout", "transport", "non_200", "wrong_body")
 THREADS = {"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"}
 TARGET = {"clients": 4, "max_p95_ms": 100, "min_goodput_rps": 20, "max_errors": 0}
 
 
-def payload(horizon):
-    return {"date": DATE, "horizon": horizon}
+def payload(key):
+    day, horizon = key
+    return {"date": day, "horizon": horizon}
 
 
-def check_reference(body, run_id, horizon):
-    """Check the contract once. The server verifies scores against OOF before startup."""
-    items = body.get("items") if isinstance(body, dict) else None
-    expected = {
-        **payload(horizon),
-        "mode": "demo",
-        "run_id": run_id,
-        "feature_session": "2024-12-27",
-        "assumed_feature_available_at": "2024-12-28T08:00:00+03:00",
-        "items": items,
+def score_stats(items):
+    counts = Counter(row["score"] for row in items)
+    return {
+        "distinct_scores": len(counts),
+        "tied_fraction": sum(n for n in counts.values() if n > 1) / len(items),
+        "constant_score": len(counts) == 1,
     }
+
+
+def expected_bodies(scorer):
+    """Use the OOF-verified local scorer, independently of the HTTP implementation."""
+    expected = {}
+    previous = {day: prev for prev, day in pairwise(scorer.calendar)}
+    for day, session in sorted(scorer.sessions.items()):
+        feature_day = session.feature_session
+        available = f"{feature_day + timedelta(days=1)}T08:00:00+03:00"
+        if (
+            feature_day >= day
+            or feature_day != previous.get(day)
+            or session.assumed_feature_available_at.isoformat() != available
+        ):
+            raise ValueError(f"Inconsistent release calendar for {day}")
+        for horizon in HORIZONS:
+            key = (day.isoformat(), horizon)
+            values = scorer.predict(day, horizon)
+            items = [
+                {"secid": name, "score": float(value)}
+                for name, value in zip(session.secids, values, strict=True)
+            ]
+            items.sort(key=lambda row: (-row["score"], row["secid"]))
+            expected[key] = {
+                **payload(key),
+                "mode": scorer.mode,
+                "run_id": scorer.run_id,
+                "model_month": scorer.month,
+                "source": "archive",
+                "feature_session": feature_day.isoformat(),
+                "assumed_feature_available_at": available,
+                **score_stats(items),
+                "items": items,
+            }
+    return expected
+
+
+def check_reference(body, expected):
+    """Allow only absolute score roundoff. Keep the checked HTTP bytes for replay."""
+    items = body.get("items") if isinstance(body, dict) else None
     if (
-        body != expected
-        or not isinstance(items, list)
-        or len(items) != 40
+        not isinstance(items, list)
+        or len(items) != len(expected["items"])
+        or body.keys() != expected.keys()
+        or any(
+            type(body[key]) is not type(value) or body[key] != value
+            for key, value in expected.items()
+            if key != "items"
+        )
         or not all(
             isinstance(row, dict)
             and set(row) == {"secid", "score"}
-            and isinstance(row["secid"], str)
-            and row["secid"]
+            and row["secid"] == target["secid"]
             and type(row["score"]) in (int, float)
-            and math.isfinite(row["score"])
-            for row in items
+            and math.isclose(row["score"], target["score"], rel_tol=0, abs_tol=1e-12)
+            for row, target in zip(items, expected["items"], strict=True)
         )
-        or len({row["secid"] for row in items}) != 40
-        or sorted(items, key=lambda row: (-row["score"], row["secid"])) != items
+        or score_stats(items) != score_stats(expected["items"])
+        or items != sorted(items, key=lambda row: (-row["score"], row["secid"]))
     ):
-        raise ValueError(f"Invalid demo reference for horizon {horizon}")
+        raise ValueError(
+            f"Invalid HTTP reference for {expected['date']} h{expected['horizon']}"
+        )
 
 
-def wait_ready(client, server, launch_id):
-    deadline = time.perf_counter() + 180
-    while server.poll() is None and time.perf_counter() < deadline:
+def diagnostics(expected):
+    result = {}
+    for h in HORIZONS:
+        rows = [row for (_, horizon), row in expected.items() if horizon == h]
+        distinct = [row["distinct_scores"] for row in rows]
+        tied = [row["tied_fraction"] for row in rows]
+        result[h] = {
+            "sessions": len(rows),
+            "scores": sum(len(row["items"]) for row in rows),
+            "distinct_scores_range": [min(distinct), max(distinct)],
+            "tied_fraction_range": [min(tied), max(tied)],
+            "mean_tied_fraction": sum(tied) / len(rows),
+            "constant_sessions": sum(row["constant_score"] for row in rows),
+        }
+    return result
+
+
+def wait_ready(client, server, launch_id, mode="demo", month=None):
+    if month is None:
+        month = json.loads((ROOT / "configs/model.json").read_bytes())[
+            "outer_last_month"
+        ]
+    deadline = time.perf_counter() + READY_TIMEOUT
+    while (remaining := deadline - time.perf_counter()) > 0:
+        if server.poll() is not None:
+            raise RuntimeError("Server exited before readiness")
         try:
-            response = client.get("/health").raise_for_status()
-        except httpx.ConnectError:
-            time.sleep(0.05)
+            response = client.get("/health", timeout=min(remaining, TIMEOUT))
+        except (httpx.ConnectError, httpx.TimeoutException):
+            time.sleep(max(0, min(0.05, deadline - time.perf_counter())))
             continue
-        # Another process could have bound the port during model preparation.
+        if time.perf_counter() >= deadline:
+            break
         if response.headers.get("X-MOEX-Run") != launch_id:
             raise RuntimeError("The listener does not belong to this load test")
-        health = response.json()
+        health = response.raise_for_status().json()
         if not (
             health.get("status") == "ready"
-            and health.get("mode") == "demo"
-            and health.get("month") == "2024-12"
+            and health.get("mode") == mode
+            and health.get("month") == month
             and health.get("horizons") == list(HORIZONS)
-            and health.get("run_id", "").startswith("demo-")
+            and health.get("run_id")
         ):
-            raise RuntimeError("Unexpected demo health response")
+            raise RuntimeError("Unexpected health response")
         return health["run_id"]
-    raise RuntimeError("Demo exited or failed to start within 180 seconds")
+    raise RuntimeError(f"Server failed to start within {READY_TIMEOUT} seconds")
 
 
-async def request(client, horizon, reference):
+async def request(client, key, reference):
     """Return latency in ms for a valid reply, otherwise an error category."""
-    data = payload(horizon)
+    data = payload(key)
     start = time.perf_counter()
     try:
         async with asyncio.timeout(TIMEOUT):
@@ -129,7 +201,7 @@ def summarize(results, elapsed):
         "duration_s": elapsed,
         "successes": len(valid),
         "errors": {kind: counts[kind] for kind in ERRORS},
-        "error_rate": counts.total() / len(results),
+        "error_rate": counts.total() / len(results) if results else None,
         "goodput_rps": len(valid) / elapsed,
         "p50_ms": quantiles[0],
         "p95_ms": quantiles[1],
@@ -146,16 +218,33 @@ def meets_target(stats):
     )
 
 
-async def worker(client, index, count, references):
-    results = []
-    for i in range(count):
-        # With 16 clients, each sends 75 measured requests. Pair opposite starts.
-        horizon = HORIZONS[(index + i) % 2]
-        results.append(await request(client, horizon, references[horizon]))
-    return results
+async def profile(n, references, *, duration=None):
+    """Closed loop. Each client has its own connection and one in-flight request."""
+    keys = sorted(references)
+    base, extra = divmod(ATTEMPTS, n)
 
+    async def worker(client, index, warmup, deadline):
+        # Split all attempts including the remainder. Stagger adjacent horizons.
+        count = WARMUP if warmup else base + (index < extra)
+        offset = index * base + min(index, extra)
+        offset = offset - offset % 2 + index % 2
+        results = []
+        while (
+            len(results) < count if deadline is None else time.perf_counter() < deadline
+        ):
+            key = keys[(offset + len(results)) % len(keys)]
+            results.append(await request(client, key, references[key]))
+        return results
 
-async def profile(n, references):
+    async def batch(warmup):
+        start = time.perf_counter()
+        deadline = None if warmup or duration is None else start + duration
+        groups = await asyncio.gather(
+            *(worker(c, i, warmup, deadline) for i, c in enumerate(clients))
+        )
+        elapsed = time.perf_counter() - start
+        return summarize([v for group in groups for v in group], elapsed)
+
     async with AsyncExitStack() as stack:
         clients = [
             await stack.enter_async_context(
@@ -163,42 +252,44 @@ async def profile(n, references):
             )
             for _ in range(n)
         ]
-
-        async def batch(count):
-            # All n coroutines are scheduled together. Each keeps its own connection.
-            return await asyncio.gather(
-                *(worker(c, i, count, references) for i, c in enumerate(clients))
-            )
-
-        start = time.perf_counter()
-        warm = await batch(WARMUP)
-        warmup = time.perf_counter() - start
-        if any(isinstance(v, str) for group in warm for v in group):
-            raise RuntimeError("Warm-up failed, refusing to measure this profile")
-        start = time.perf_counter()
-        measured = await batch(ATTEMPTS // n)
-        elapsed = time.perf_counter() - start
-    stats = summarize([value for group in measured for value in group], elapsed)
+        warm = await batch(warmup=True)
+        stats = await batch(warmup=False)
     return {
         "clients": n,
-        "warmup_s": warmup,
+        "warmup": warm,
         "meets_target": meets_target(stats) if n == TARGET["clients"] else None,
         **stats,
     }
 
 
-async def benchmark(references):
-    return [
+async def benchmark(references, stress):
+    profiles = [
         {"trial": trial, **await profile(n, references)}
         for trial in range(1, TRIALS + 1)
         for n in CLIENTS
     ]
+    steps = []
+    if stress:
+        for n in STRESS_CLIENTS:
+            step = await profile(n, references, duration=STRESS_SECONDS)
+            steps.append(step)
+            if step["error_rate"] or step["warmup"]["error_rate"]:
+                step["stop_reason"] = "errors"
+                break
+            if step["p95_ms"] is None or step["p95_ms"] > TARGET["max_p95_ms"]:
+                step["stop_reason"] = "p95"
+                break
+        else:
+            steps[-1]["stop_reason"] = "client_limit"
+    return {"profiles": profiles, "stress": steps}
 
 
 def environment():
     def read(path):
-        file = Path(path)
-        return file.read_text().strip() if file.is_file() else None
+        try:
+            return Path(path).read_text().strip()
+        except OSError:
+            return None
 
     cpu = next(
         (
@@ -218,6 +309,8 @@ def environment():
         "memory_bytes": psutil.virtual_memory().total,
         "cgroup_v2_cpu_max": read("/sys/fs/cgroup/cpu.max"),
         "cgroup_v2_memory_max": read("/sys/fs/cgroup/memory.max"),
+        "cgroup_v1_cpu_quota_us": read("/sys/fs/cgroup/cpu/cpu.cfs_quota_us"),
+        "cgroup_v1_cpu_period_us": read("/sys/fs/cgroup/cpu/cpu.cfs_period_us"),
         "python": platform.python_version(),
         "packages": {
             name: version(name)
@@ -233,28 +326,42 @@ def environment():
     }
 
 
-def metadata(mode):
+def metadata(scorer, expected, stress):
+    command = f"--mode {scorer.mode} --month {scorer.month}"
+    dates = sorted(scorer.sessions)
+    sizes = [len(session.secids) for session in scorer.sessions.values()]
     return {
         "started_utc": datetime.now(UTC).isoformat(),
         "environment": environment(),
-        "command": f"python scripts/load_test.py --mode {mode}",
+        "command": f"python scripts/load_test.py {command}"
+        + (" --stress" if stress else ""),
         "target_per_trial": TARGET,
+        "run_id": scorer.run_id,
+        "diagnostics": diagnostics(expected),
         "server": {
-            "command": f"python scripts/serve.py --mode {mode}",
+            "command": f"python scripts/serve.py {command}",
             "threads": THREADS,
             "workers": 1,
             "predict_threads": 1,
         },
         "workload": {
             "url": URL + ENDPOINT,
-            "mode": mode,
-            "date": DATE,
-            "items": 40,
+            "mode": scorer.mode,
+            "month": scorer.month,
+            "sessions": len(dates),
+            "first_date": dates[0].isoformat(),
+            "morning_date": dates[-1].isoformat(),
+            "morning_feature_session": scorer.sessions[
+                dates[-1]
+            ].feature_session.isoformat(),
+            "items_range": [min(sizes), max(sizes)],
             "horizons": HORIZONS,
             "clients": CLIENTS,
             "trials": TRIALS,
             "attempts_per_profile": ATTEMPTS,
             "attempts_per_horizon": ATTEMPTS // 2,
+            "stress_clients": STRESS_CLIENTS if stress else [],
+            "stress_step_s": STRESS_SECONDS if stress else None,
             "warmup_per_client": WARMUP,
             "timeout_s": TIMEOUT,
             "retries": 0,
@@ -273,44 +380,103 @@ def stop_server(server):
         server.wait()
 
 
-def run(mode):
-    # Refuse to benchmark an existing listener. Only stop the process we started.
+@contextmanager
+def server_process(report, launch_id):
+    env = report["environment"]
+    cpus = env["affinity"]
+    split = cpus and len(cpus) >= 2
+    workload = report["workload"]
+    command = [
+        "scripts/serve.py",
+        "--mode",
+        workload["mode"],
+        "--month",
+        workload["month"],
+    ]
+    try:
+        # The child inherits the mask at exec, before starting Python or BLAS.
+        if split:
+            os.sched_setaffinity(0, {cpus[1]})
+        start = time.perf_counter()
+        with subprocess.Popen(
+            [sys.executable, *command],
+            cwd=ROOT,
+            env={**os.environ, **THREADS, "MOEX_LOAD_RUN": launch_id},
+        ) as server:
+            try:
+                if split:
+                    os.sched_setaffinity(0, {cpus[0]})
+                env["client_affinity"] = (
+                    sorted(os.sched_getaffinity(0)) if cpus else None
+                )
+                env["server_affinity"] = (
+                    sorted(os.sched_getaffinity(server.pid)) if cpus else None
+                )
+                yield server, start
+            finally:
+                stop_server(server)
+        report["server_lifetime_s"] = time.perf_counter() - start
+    finally:
+        if split:
+            os.sched_setaffinity(0, cpus)
+
+
+def peak_rss(process):
+    """OS high water mark since process creation, including startup."""
+    if sys.platform == "win32":
+        return process.memory_info().peak_wset, "PeakWorkingSetSize"
+    if sys.platform.startswith("linux"):
+        for line in Path(f"/proc/{process.pid}/status").read_text().splitlines():
+            if line.startswith("VmHWM:"):
+                return 1024 * int(line.split()[1]), "VmHWM"
+    return None, "unavailable"
+
+
+def fetch(client, key, expected):
+    response = client.post(ENDPOINT, json=payload(key)).raise_for_status()
+    check_reference(response.json(), expected[key])
+    return response.content
+
+
+def run(mode, month=None, *, stress=False, smoke=False):
+    from moex_portfolio.inference import verify_release
+
+    # Refuse to benchmark an existing listener. Only stop our own child.
     with socket.socket() as sock:
         if sock.connect_ex(ADDRESS) == 0:
             raise RuntimeError(
                 f"Port {ADDRESS[1]} is occupied. Stop the service first."
             )
-    report = metadata(mode)
+    scorer = verify_release(ROOT, mode, month)
+    expected = expected_bodies(scorer)
+    report = metadata(scorer, expected, stress)
     launch_id = uuid4().hex
-    with httpx.Client(base_url=URL, trust_env=False, timeout=TIMEOUT) as client:
-        start = time.perf_counter()
-        with subprocess.Popen(
-            [sys.executable, "scripts/serve.py", "--mode", mode],
-            cwd=ROOT,
-            env={**os.environ, **THREADS, "MOEX_LOAD_RUN": launch_id},
-        ) as server:
-            try:
-                run_id = wait_ready(client, server, launch_id)
-                report["startup_s"] = time.perf_counter() - start
-                report["run_id"] = run_id
-                process = psutil.Process(server.pid)
-                report["server_rss_ready_bytes"] = process.memory_info().rss
-                references = {}
-                for horizon in HORIZONS:
-                    response = client.post(
-                        ENDPOINT, json=payload(horizon)
-                    ).raise_for_status()
-                    check_reference(response.json(), run_id, horizon)
-                    references[horizon] = response.content
-                report["profiles"] = asyncio.run(benchmark(references))
-                if server.poll() is not None:
-                    raise RuntimeError("Demo exited during the load test")
-                report["server_rss_end_bytes"] = process.memory_info().rss
-                cpu = process.cpu_times()
-                report["server_cpu_s"] = cpu.user + cpu.system
-            finally:
-                stop_server(server)
-        report["server_lifetime_s"] = time.perf_counter() - start
+    with (
+        httpx.Client(base_url=URL, trust_env=False, timeout=TIMEOUT) as client,
+        server_process(report, launch_id) as (server, start),
+    ):
+        run_id = wait_ready(client, server, launch_id, mode, scorer.month)
+        if run_id != scorer.run_id:
+            raise RuntimeError("Server run ID differs from verified release")
+        report["startup_s"] = time.perf_counter() - start
+        process = psutil.Process(server.pid)
+        report["server_rss_ready_bytes"] = process.memory_info().rss
+
+        last = report["workload"]["morning_date"]
+        references = {(last, h): fetch(client, (last, h), expected) for h in HORIZONS}
+        report["morning_s"] = time.perf_counter() - start
+        if not smoke:
+            for key in expected:
+                if key not in references:
+                    references[key] = fetch(client, key, expected)
+            report.update(asyncio.run(benchmark(references, stress)))
+
+        if server.poll() is not None:
+            raise RuntimeError("Server exited during the load test")
+        report["server_rss_end_bytes"] = process.memory_info().rss
+        report["server_peak_rss_bytes"], report["peak_rss_source"] = peak_rss(process)
+        cpu = process.cpu_times()
+        report["server_cpu_s"] = cpu.user + cpu.system
     return report
 
 
@@ -367,28 +533,61 @@ def save_report(report, output):
             {"goodput_rps": "RPS"},
             "Верных ответов/с",
         )
-        for name in ("latency.png", "throughput.png", "load.json"):
-            (staging / name).replace(output / name)
+        # A viewer can lock one destination on Windows. Undo earlier replacements.
+        names = ("latency.png", "throughput.png", "load.json")
+        backups = staging / "previous"
+        backups.mkdir()
+        for name in names:
+            if (output / name).exists():
+                copy2(output / name, backups / name)
+        with ExitStack() as rollback:
+            for name in names:
+                destination = output / name
+                (staging / name).replace(destination)
+                backup = backups / name
+                if backup.exists():
+                    rollback.callback(backup.replace, destination)
+                else:
+                    rollback.callback(destination.unlink, missing_ok=True)
+            rollback.pop_all()
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--mode", choices=["demo"], default="demo")
-    report = run(parser.parse_args().mode)
+    parser.add_argument("--mode", choices=["demo", "historical"], default="demo")
+    parser.add_argument("--month", metavar="YYYY-MM")
+    options = parser.add_mutually_exclusive_group()
+    options.add_argument(
+        "--stress", action="store_true", help="Add timed saturation steps"
+    )
+    options.add_argument(
+        "--smoke", action="store_true", help="Check startup and two scores only"
+    )
+    args = parser.parse_args()
+    report = run(**vars(args))
+    if args.smoke:
+        print(f"Verified startup and both horizons for {report['run_id']}")
+        return
     output = ROOT / "reports/inference"
+    if args.mode == "historical":
+        output /= "historical"
     save_report(report, output)
-    profiles = report["profiles"]
     print(f"Results: {output}")
-    for row in profiles:
+    for row in report["profiles"] + report["stress"]:
         print(
-            f"Trial {row['trial']}, {row['clients']:2} clients: "
+            f"{row.get('trial', 'stress')} / {row['clients']:3} clients: "
             f"{row['successes']}/{row['attempts']} valid, "
             f"{row['goodput_rps']:.1f} valid/s, p95 (ms) = {row['p95_ms']}"
         )
-    if any(p["successes"] == 0 for p in profiles):
-        raise SystemExit("Failed profile: no successful replies")
-    if any(p["meets_target"] is False for p in profiles):
+    if any(p["meets_target"] is False for p in report["profiles"]):
         raise SystemExit("At least one trial failed the four-client target")
+    if any(p["error_rate"] or p["warmup"]["error_rate"] for p in report["profiles"]):
+        raise SystemExit("Errors in fixed profiles or their warm-ups")
+    if any(
+        p["errors"]["wrong_body"] or p["warmup"]["errors"]["wrong_body"]
+        for p in report["stress"]
+    ):
+        raise SystemExit("Incorrect score response during stress test")
 
 
 if __name__ == "__main__":

@@ -14,6 +14,7 @@ sys.path.insert(0, str(ROOT / "src"))
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mode", choices=["demo", "historical"], required=True)
+    parser.add_argument("--month", metavar="YYYY-MM", help="Default: final HW3 month")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
 
@@ -21,7 +22,7 @@ def main():
     from moex_portfolio.inference import prepare
 
     try:
-        app = create_app(prepare(ROOT, args.mode))
+        app = create_app(prepare(ROOT, args.mode, args.month))
     except Exception as exc:
         parser.exit(1, f"Cannot prepare {args.mode} service: {exc}\n")
     uvicorn.run(

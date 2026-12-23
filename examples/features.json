@@ -1,0 +1,28 @@
+{
+  "date": "2025-01-09",
+  "horizon": 20,
+  "feature_session": "2025-01-08",
+  "assumed_feature_available_at": "2025-01-09T08:00:00+03:00",
+  "items": [
+    {
+      "secid": "DEMO01",
+      "momentum_5": 0.02,
+      "momentum_20": 0.055,
+      "momentum_60": 0.14,
+      "momentum_252": null,
+      "volatility_20": 0.011,
+      "volatility_60": 0.018,
+      "log_turnover_60": 6.91
+    },
+    {
+      "secid": "DEMO02",
+      "momentum_5": -0.03,
+      "momentum_20": -0.04,
+      "momentum_60": -0.12,
+      "momentum_252": -0.03,
+      "volatility_20": 0.019,
+      "volatility_60": 0.014,
+      "log_turnover_60": 6.95
+    }
+  ]
+}

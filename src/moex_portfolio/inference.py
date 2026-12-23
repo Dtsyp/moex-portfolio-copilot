@@ -1,4 +1,4 @@
-"""Load and verify one HW3 decision month before accepting any requests."""
+"""Serve one HW3 model pair and independently verify a release against its OOF."""
 
 import hashlib
 import json
@@ -25,9 +25,7 @@ from moex_portfolio.model_data import (
 )
 from moex_portfolio.model_training import walk_forward
 
-MONTH = "2024-12"
 HORIZONS = (5, 20)
-MODEL_PATHS = {h: f"models/h{h}/{MONTH}/lightgbm.txt" for h in HORIZONS}
 KEYS = ["horizon", "date", "secid"]
 
 
@@ -43,12 +41,16 @@ class Session:
 class Scorer:
     mode: str
     run_id: str
+    month: str
+    calendar: tuple[date, ...]
     sessions: Mapping[date, Session]
     models: Mapping[int, lgb.Booster]
     _lock: Lock = field(default_factory=Lock, init=False)
 
     def predict(self, day: date, horizon: int) -> np.ndarray:
-        session = self.sessions[day]
+        return self.predict_features(self.sessions[day], horizon)
+
+    def predict_features(self, session: Session, horizon: int) -> np.ndarray:
         with self._lock:
             scores = self.models[horizon].predict(session.features, num_threads=1)
         if scores.shape != (len(session.secids),) or not np.isfinite(scores).all():
@@ -78,24 +80,31 @@ def _identity(fields: dict) -> str:
     return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()[:24]
 
 
-def _demo(config, selection):
+def _model_paths(month: str) -> dict[int, str]:
+    return {h: f"models/h{h}/{month}/lightgbm.txt" for h in HORIZONS}
+
+
+def _demo(config, selection, month):
     market = demo_market(config["cohort_date"])
     panel = build_panel(*market, horizons=HORIZONS, **selection)
     with TemporaryDirectory() as temp:
         oof, _ = walk_forward(
             panel,
-            {**config, "outer_first_month": MONTH, "outer_last_month": MONTH},
+            {**config, "outer_first_month": month},
             Path(temp) / "models",
             verbose=False,
         )
         models = {
-            h: (Path(temp) / path).read_bytes() for h, path in MODEL_PATHS.items()
+            h: (Path(temp) / path).read_bytes()
+            for h, path in _model_paths(month).items()
         }
     hashes = {h: hashlib.sha256(data).hexdigest() for h, data in models.items()}
     return f"demo-{_identity(hashes)}", market, models, oof
 
 
-def _historical(root: Path, config: dict, config_hash: str):
+def _historical(
+    root: Path, config: dict, config_hash: str, month: str, *, read_oof: bool
+):
     report = json.loads((root / "reports/modeling/run.json").read_bytes())
     version = report["private_run_id"]
     if (
@@ -103,7 +112,8 @@ def _historical(root: Path, config: dict, config_hash: str):
         or report["config_sha256"] != config_hash
         or report["snapshot"] != config["snapshot"]
         or report["features_in_order"] != list(FEATURES)
-        or report["config"]["horizons"] != list(HORIZONS)
+        or report["config"]
+        != {k: v for k, v in config.items() if k not in {"snapshot", "expected"}}
     ):
         raise ValueError("Incompatible HW3 run metadata")
 
@@ -121,20 +131,22 @@ def _historical(root: Path, config: dict, config_hash: str):
             raise ValueError(f"SHA-256 mismatch for {path}")
         return data
 
-    models = {h: verified_bytes(path) for h, path in MODEL_PATHS.items()}
-    oof = pd.read_parquet(
-        BytesIO(verified_bytes("oof.parquet")), columns=[*KEYS, "lightgbm"]
-    )
+    models = {h: verified_bytes(path) for h, path in _model_paths(month).items()}
+    oof = None
+    if read_oof:
+        oof = pd.read_parquet(
+            BytesIO(verified_bytes("oof.parquet")), columns=[*KEYS, "lightgbm"]
+        )
     return version, verified_market(root, config["snapshot"]), models, oof
 
 
-def _sessions(panel) -> dict[date, Session]:
+def _sessions(panel, month: str) -> dict[date, Session]:
     rows = panel.rows
-    month = rows.loc[rows.index.get_level_values("date").to_period("M") == MONTH]
-    if month.empty:
-        raise ValueError(f"No inputs for {MONTH}")
+    rows = rows.loc[rows.index.get_level_values("date").to_period("M") == month]
+    if rows.empty:
+        raise ValueError(f"No inputs for {month}")
     sessions = {}
-    for day, frame in month.groupby(level="date"):
+    for day, frame in rows.groupby(level="date"):
         secids = tuple(frame.index.get_level_values("secid"))
         previous = frame["feature_session"]
         available = frame["assumed_feature_available_at"]
@@ -158,7 +170,7 @@ def _sessions(panel) -> dict[date, Session]:
 
 def _verify_month(scorer: Scorer, oof: pd.DataFrame) -> None:
     """Compare every selected key, including rows without a realized target."""
-    rows = oof.loc[oof["date"].dt.to_period("M") == MONTH]
+    rows = oof.loc[oof["date"].dt.to_period("M") == scorer.month]
     expected = rows.set_index(KEYS, verify_integrity=True)["lightgbm"].sort_index()
     actual = pd.Series(
         {
@@ -174,25 +186,38 @@ def _verify_month(scorer: Scorer, oof: pd.DataFrame) -> None:
     if not np.isfinite(delta).all() or delta.max() > 1e-12:
         raise ValueError("Prediction scores differ from HW3 OOF")
     logging.getLogger(__name__).info(
-        "Verified mode=%s run_id=%s keys=%d max_abs_error=%.17g",
+        "Verified mode=%s run_id=%s month=%s keys=%d max_abs_error=%.17g",
         scorer.mode,
         scorer.run_id,
+        scorer.month,
         len(actual),
         delta.max(),
     )
 
 
-def prepare(root: Path, mode: str) -> Scorer:
+def _prepare(
+    root: Path, mode: str, month: str | None, *, check_release: bool
+) -> Scorer:
     raw = (root / "configs/model.json").read_bytes()
     config = json.loads(raw)
     if config["horizons"] != list(HORIZONS):
         raise ValueError("Unexpected HW3 horizons")
+    first, last = config["outer_first_month"], config["outer_last_month"]
+    if month is None:
+        month = last
+    if (
+        not re.fullmatch(r"[0-9]{4}-(0[1-9]|1[0-2])", month)
+        or not first <= month <= last
+    ):
+        raise ValueError(f"Expected month YYYY-MM within {first} to {last}")
     selection = {key: config[key] for key in ("cohort_date", "universe_size")}
     if mode == "demo":
-        version, market, files, oof = _demo(config, selection)
+        if month != last:
+            raise ValueError(f"Demo only supports {last}")
+        version, market, files, oof = _demo(config, selection, month)
     elif mode == "historical":
         version, market, files, oof = _historical(
-            root, config, hashlib.sha256(raw).hexdigest()
+            root, config, hashlib.sha256(raw).hexdigest(), month, read_oof=check_release
         )
     else:
         raise ValueError("Mode must be demo or historical")
@@ -202,7 +227,23 @@ def prepare(root: Path, mode: str) -> Scorer:
         raise ValueError("Booster feature order differs from HW3")
     panel = build_panel(*market, horizons=(), **selection)
     scorer = Scorer(
-        mode, version, MappingProxyType(_sessions(panel)), MappingProxyType(models)
+        mode=mode,
+        run_id=version,
+        month=month,
+        calendar=tuple(panel.calendar.date),
+        sessions=MappingProxyType(_sessions(panel, month)),
+        models=MappingProxyType(models),
     )
-    _verify_month(scorer, oof)
+    if check_release:
+        _verify_month(scorer, oof)
     return scorer
+
+
+def prepare(root: Path, mode: str, month: str | None = None) -> Scorer:
+    """Load checked model bytes and rebuild archive features without reading OOF."""
+    return _prepare(root, mode, month, check_release=False)
+
+
+def verify_release(root: Path, mode: str, month: str | None = None) -> Scorer:
+    """Additionally verify the selected month against both horizons of the OOF."""
+    return _prepare(root, mode, month, check_release=True)

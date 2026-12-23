@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 
 from moex_portfolio import inference
 from moex_portfolio.api import create_app
-from moex_portfolio.model_data import FEATURES, build_panel
+from moex_portfolio.model_data import CONTINUOUS, FEATURES, build_panel
 from moex_portfolio.model_run import file_sha
 from moex_portfolio.model_training import walk_forward
 
@@ -27,7 +27,7 @@ LAST = date(2024, 12, 30)
 
 
 def test_load_run_header_is_opt_in_and_only_on_health(monkeypatch):
-    scorer = inference.Scorer("demo", "demo-test", {}, {})
+    scorer = inference.Scorer("demo", "demo-test", "2024-12", (), {}, {})
     monkeypatch.delenv("MOEX_LOAD_RUN", raising=False)
     with TestClient(create_app(scorer)) as client:
         ordinary = client.get("/health")
@@ -41,7 +41,9 @@ def test_load_run_header_is_opt_in_and_only_on_health(monkeypatch):
 
 
 def test_prediction_warning_excludes_input_and_exception_text(caplog):
-    scorer = Mock(mode="demo", run_id="demo-test", sessions={LAST: object()})
+    scorer = Mock(
+        mode="demo", run_id="demo-test", month="2024-12", sessions={LAST: object()}
+    )
     scorer.predict.side_effect = RuntimeError("sensitive-value")
     with TestClient(create_app(scorer)) as client:
         response = client.post(
@@ -94,7 +96,7 @@ def test_features_and_universe_ignore_decision_day_and_future_bars():
     def inputs():
         panel = build_panel(bars, members, calendar, horizons=())
         assert not panel.labels
-        return inference._sessions(panel)[day]
+        return inference._sessions(panel, "2024-12")[day]
 
     original = inputs()
     bars.loc[bars["begin"].ge(pd.Timestamp(day)), ["open", "close", "value"]] = np.nan
@@ -114,7 +116,12 @@ def trained(tmp_path_factory):
     calendar.loc[len(calendar)] = ["MCFTR", saturday]
     market = bars, members, calendar
     payload = tmp_path_factory.mktemp("artifacts")
-    oof, _ = walk_forward(build_panel(*market), CFG, payload / "models", verbose=False)
+    oof, _ = walk_forward(
+        build_panel(*market),
+        {**CFG, "outer_first_month": "2024-11"},
+        payload / "models",
+        verbose=False,
+    )
     oof.to_parquet(payload / "oof.parquet", index=False)
     return payload, market
 
@@ -174,12 +181,12 @@ def test_verified_history_uses_observed_sessions_and_never_loads_ridge(
             assert response.json()["feature_session"] == expected
 
 
-@pytest.mark.parametrize("change", ["model", "oof", "rewrite", "missing"])
+@pytest.mark.parametrize("change", ["model", "rewrite", "missing"])
 def test_private_file_or_manifest_tampering_blocks_startup(
     tmp_path, historical, change
 ):
     private = historical()
-    path = "oof.parquet" if change == "oof" else "models/h20/2024-12/lightgbm.txt"
+    path = "models/h20/2024-12/lightgbm.txt"
     if change == "missing":
         (private / path).unlink()
         with pytest.raises(FileNotFoundError):
@@ -199,7 +206,14 @@ def test_private_file_or_manifest_tampering_blocks_startup(
 
 @pytest.mark.parametrize(
     "key",
-    ["features_in_order", "config_sha256", "snapshot", "private_run_id", "oof_sha256"],
+    [
+        "features_in_order",
+        "config",
+        "config_sha256",
+        "snapshot",
+        "private_run_id",
+        "oof_sha256",
+    ],
 )
 def test_release_metadata_is_checked_before_scoring(tmp_path, historical, key):
     historical()
@@ -214,7 +228,7 @@ def test_release_metadata_is_checked_before_scoring(tmp_path, historical, key):
 @pytest.mark.parametrize(
     "change", ["missing", "extra", "duplicate", "score", "nonfinite"]
 )
-def test_rehashed_invalid_oof_blocks_startup_even_without_labels(
+def test_rehashed_invalid_oof_blocks_release_even_without_labels(
     tmp_path, historical, change
 ):
     path = tmp_path / "payload/oof.parquet"
@@ -232,15 +246,105 @@ def test_rehashed_invalid_oof_blocks_startup_even_without_labels(
     frame.to_parquet(path, index=False)
     historical()
     with pytest.raises(ValueError, match="keys|scores|duplicates"):
-        inference.prepare(tmp_path, "historical")
+        inference.verify_release(tmp_path, "historical")
 
 
 def test_rehashed_model_with_wrong_feature_order_blocks_startup(tmp_path, historical):
     path = tmp_path / "payload/models/h5/2024-12/lightgbm.txt"
     before = "feature_names=" + " ".join(FEATURES)
     after = "feature_names=" + " ".join(reversed(FEATURES))
-    path.write_text(path.read_text().replace(before, after))
+    data = path.read_bytes()
+    assert data.count(before.encode()) == 1
+    path.write_bytes(data.replace(before.encode(), after.encode()))
     assert lgb.Booster(model_file=str(path)).feature_name() == list(reversed(FEATURES))
     historical()
     with pytest.raises(ValueError, match="feature order"):
         inference.prepare(tmp_path, "historical")
+
+
+@pytest.mark.parametrize("delete", [True, False])
+def test_startup_needs_only_selected_pair_and_no_oof(tmp_path, historical, delete):
+    private = historical()
+    (private / "models/h5/2024-11/lightgbm.txt").unlink()
+    path = private / "oof.parquet"
+    if delete:
+        path.unlink()
+    else:
+        path.write_bytes(b"malformed file")
+    scorer = inference.prepare(tmp_path, "historical")
+    assert scorer.month == "2024-12"
+    assert np.isfinite(scorer.predict(LAST, 20)).all()
+    with pytest.raises(
+        FileNotFoundError if delete else ValueError, match="oof.parquet"
+    ):
+        inference.verify_release(tmp_path, "historical")
+
+
+@pytest.mark.parametrize(
+    "month",
+    ["", "2024-1", "2024-00", "2023-13", "2025-01", "2018-12", "../2024-12"],
+)
+def test_reject_invalid_model_month_before_reading_any_private_data(month):
+    with pytest.raises(ValueError, match="YYYY-MM"):
+        inference.prepare(ROOT, "historical", month)
+
+
+def test_demo_uses_last_configured_month_only(tmp_path):
+    (tmp_path / "configs").mkdir()
+    (tmp_path / "configs/model.json").write_text(
+        json.dumps(
+            {**CFG, "outer_first_month": "2024-10", "outer_last_month": "2024-11"}
+        )
+    )
+    with pytest.raises(ValueError, match="Demo only supports"):
+        inference.prepare(tmp_path, "demo", "2024-10")
+    scorer = inference.verify_release(tmp_path, "demo")
+    assert scorer.month == "2024-11"
+    assert all(day.month == 11 for day in scorer.sessions)
+
+
+def test_older_model_uses_full_observed_calendar_for_new_slices(tmp_path, historical):
+    private = historical()
+    scorer = inference.verify_release(tmp_path, "historical", "2024-11")
+    assert scorer.run_id == private.name
+    assert all(day.month == 11 for day in scorer.sessions)
+    with TestClient(create_app(scorer)) as client:
+        assert client.get("/health").json()["month"] == "2024-11"
+        archive = client.post("/v1/scores", json={"date": "2024-11-29", "horizon": 5})
+        assert archive.status_code == 200
+        assert archive.json()["model_month"] == "2024-11"
+        assert (
+            client.post(
+                "/v1/scores", json={"date": "2024-12-30", "horizon": 5}
+            ).status_code
+            == 422
+        )
+
+        def score(day, previous):
+            return client.post(
+                "/v1/scores/features",
+                json={
+                    "date": f"2024-12-{day}",
+                    "feature_session": f"2024-12-{previous}",
+                    "assumed_feature_available_at": f"2024-12-{day}T08:00:00+03:00",
+                    "items": [{"secid": "DEMO00", **dict.fromkeys(CONTINUOUS, 0)}],
+                    "horizon": 5,
+                },
+            )
+
+        assert score(28, 27).status_code == 200
+        valid = score(30, 28)
+        assert valid.status_code == 200
+        assert valid.json()["model_month"] == "2024-11"
+        assert score(30, 27).status_code == 422
+        assert score(29, 28).status_code == 422
+        assert score(31, 28).status_code == 422
+        assert score(31, 30).status_code == 200
+
+
+def test_validly_hashed_model_from_wrong_month_fails_release(tmp_path, historical):
+    models = tmp_path / "payload/models/h5"
+    copyfile(models / "2024-11/lightgbm.txt", models / "2024-12/lightgbm.txt")
+    historical()
+    with pytest.raises(ValueError, match="scores"):
+        inference.verify_release(tmp_path, "historical", "2024-12")

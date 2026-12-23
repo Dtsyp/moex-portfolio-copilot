@@ -75,9 +75,12 @@
         "src/moex_portfolio/inference.py",
         "src/moex_portfolio/api.py",
         "scripts/serve.py",
+        "scripts/verify_release.py",
+        "examples/features.json",
         "scripts/load_test.py",
         "tests/test_inference.py",
         "tests/test_api.py",
+        "tests/test_api_acceptance.py",
         "tests/test_load.py"
       ],
       "depends_on": [
