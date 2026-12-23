@@ -20,6 +20,7 @@ import pandas as pd
 from moex_portfolio.model_data import (
     FEATURES,
     build_panel,
+    model_config_sha,
     moscow_boundary,
     verified_market,
 )
@@ -102,11 +103,10 @@ def _demo(config, selection, month):
     return f"demo-{_identity(hashes)}", market, models, oof
 
 
-def _historical(
-    root: Path, config: dict, config_hash: str, month: str, *, read_oof: bool
-):
+def _historical(root: Path, config: dict, raw: bytes, month: str, *, read_oof: bool):
     report = json.loads((root / "reports/modeling/run.json").read_bytes())
     version = report["private_run_id"]
+    config_hash = model_config_sha(raw, recorded=report["config_sha256"])
     if (
         not re.fullmatch("[0-9a-f]{24}", version)
         or report["config_sha256"] != config_hash
@@ -217,7 +217,7 @@ def _prepare(
         version, market, files, oof = _demo(config, selection, month)
     elif mode == "historical":
         version, market, files, oof = _historical(
-            root, config, hashlib.sha256(raw).hexdigest(), month, read_oof=check_release
+            root, config, raw, month, read_oof=check_release
         )
     else:
         raise ValueError("Mode must be demo or historical")

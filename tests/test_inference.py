@@ -16,7 +16,12 @@ from fastapi.testclient import TestClient
 
 from moex_portfolio import inference
 from moex_portfolio.api import create_app
-from moex_portfolio.model_data import CONTINUOUS, FEATURES, build_panel
+from moex_portfolio.model_data import (
+    CONTINUOUS,
+    FEATURES,
+    build_panel,
+    model_config_sha,
+)
 from moex_portfolio.model_run import file_sha
 from moex_portfolio.model_training import walk_forward
 
@@ -142,13 +147,16 @@ def historical(tmp_path, trained, monkeypatch):
 
     monkeypatch.setattr(inference, "verified_market", verified)
 
-    def publish():
+    def publish(*, release_eol=b"\n"):
         hashes = {
             file.relative_to(payload).as_posix(): file_sha(file)
             for file in payload.rglob("*")
             if file.is_file()
         }
-        identity = {"config": file_sha(CONFIG), "files": hashes}
+        # The release and the reviewer's checkout may use different line endings.
+        lf = CONFIG.read_bytes().replace(b"\r\n", b"\n")
+        digest = hashlib.sha256(lf.replace(b"\n", release_eol)).hexdigest()
+        identity = {"config": digest, "files": hashes}
         run_id = hashlib.sha256(
             json.dumps(identity, sort_keys=True).encode()
         ).hexdigest()[:24]
@@ -157,11 +165,46 @@ def historical(tmp_path, trained, monkeypatch):
         destination.parent.mkdir(parents=True)
         payload.rename(destination)
         report = json.loads((ROOT / "reports/modeling/run.json").read_text())
+        if release_eol == b"\r\n":
+            report["config_sha256"] = digest
         report.update(private_run_id=run_id, oof_sha256=hashes["oof.parquet"])
         (reports / "run.json").write_text(json.dumps(report))
         return destination
 
     return publish
+
+
+@pytest.mark.parametrize("release_eol", [b"\n", b"\r\n"])
+@pytest.mark.parametrize("checkout_eol", [b"\n", b"\r\n"])
+def test_config_line_endings_preserve_run_identity(
+    tmp_path, historical, release_eol, checkout_eol
+):
+    private = historical(release_eol=release_eol)
+    path = tmp_path / "configs/model.json"
+    lf = path.read_bytes().replace(b"\r\n", b"\n")
+    checkout = lf.replace(b"\n", checkout_eol)
+    path.write_bytes(checkout)
+    assert model_config_sha(checkout) == hashlib.sha256(lf).hexdigest()
+    assert inference.prepare(tmp_path, "historical").run_id == private.name
+    assert inference.verify_release(tmp_path, "historical").run_id == private.name
+    assert path.read_bytes() == checkout
+
+
+@pytest.mark.parametrize("change", ["space", "bare_cr", "value"])
+def test_crlf_checkout_still_checks_the_entire_config(tmp_path, historical, change):
+    historical()
+    path = tmp_path / "configs/model.json"
+    raw = path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
+    if change == "space":
+        raw += b" "
+    elif change == "bare_cr":
+        raw = raw.replace(b"\r\n", b"\r", 1)
+    else:
+        seed = str(CFG["seed"]).encode()
+        raw = raw.replace(seed, b"1", 1)
+    path.write_bytes(raw)
+    with pytest.raises(ValueError, match="model.json"):
+        inference.prepare(tmp_path, "historical")
 
 
 def test_verified_history_uses_observed_sessions_and_never_loads_ridge(

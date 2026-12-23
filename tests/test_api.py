@@ -209,14 +209,16 @@ def test_reordered_features_reproduce_archive_even_concurrently(
 def test_server_computes_missing_flags_and_reports_singleton(
     client, scorer, monkeypatch
 ):
-    row = dict(ROW, momentum_20=None, volatility_60=None, log_turnover_60=4)
+    row = dict(
+        ROW, momentum_60=None, volatility_60=None, momentum_252=None, log_turnover_60=4
+    )
     predict = scorer.models[20].predict
 
     def inspect(features, *, num_threads):
         assert num_threads == 1
         np.testing.assert_array_equal(
             features,
-            [[0, np.nan, 0, 0, 0, np.nan, 4, 0, 1, 0, 0, 0, 1, 0]],
+            [[0, 0, np.nan, np.nan, 0, np.nan, 4, 0, 0, 1, 1, 0, 1, 0]],
         )
         return predict(features, num_threads=num_threads)
 
@@ -300,3 +302,33 @@ def test_feature_body_limit_includes_chunked_json(client, stream):
     oversized = iter([content, b"!"]) if stream else content + b"!"
     result = client.post(FRESH, content=oversized, headers=JSON_HEADER)
     assert result.status_code == 413
+
+
+@pytest.mark.parametrize("count", range(5))
+def test_valid_feature_histories_include_every_available_prefix(client, count):
+    row = dict(ROW, log_turnover_60=-0.5)
+    for window in (5, 20, 60, 252)[count:]:
+        row[f"momentum_{window}"] = None
+        if window in (20, 60):
+            row[f"volatility_{window}"] = None
+    result = client.post(FRESH, json={**SLICE, "items": [row]})
+    assert result.status_code == 200
+
+
+@pytest.mark.parametrize("invalid_k", [0, -1, 4, 1.5, True])
+def test_top_k_rejects_invalid_slot_counts(invalid_k):
+    from moex_portfolio.score_groups import ScoreGroups
+
+    with pytest.raises(ValueError):
+        ScoreGroups([1, 2, 3]).top_k_shares(invalid_k)
+
+
+def test_nonconstant_signals_keep_a_full_group_and_handle_small_differences():
+    from moex_portfolio.score_groups import ScoreGroups
+
+    high = math.nextafter(1.0, 2.0)
+    groups = ScoreGroups([1.0, high, high, 1.0])
+    assert groups.top_k_shares(1) == (0, 0.5, 0.5, 0)
+    assert groups.top_k_shares(2) == (0, 1, 1, 0)
+    assert groups.top_k_shares(4) == (1, 1, 1, 1)
+    assert groups.z_scores() == pytest.approx((-1, 1, 1, -1))

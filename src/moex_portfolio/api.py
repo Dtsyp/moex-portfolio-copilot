@@ -4,7 +4,6 @@ import logging
 import os
 import re
 from bisect import bisect_left
-from collections import Counter
 from datetime import date as Date
 from datetime import datetime, time, timedelta
 from typing import Annotated, Literal
@@ -24,12 +23,14 @@ from pydantic import (
     StrictFloat,
     StrictInt,
     field_validator,
+    model_validator,
 )
 from starlette.datastructures import Headers
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from moex_portfolio.inference import HORIZONS, Scorer, Session
-from moex_portfolio.model_data import CONTINUOUS, FEATURES, TZ
+from moex_portfolio.model_data import CONTINUOUS, FEATURES, MOMENTUM, TZ, VOLATILITY
+from moex_portfolio.score_groups import ScoreGroups
 
 MAX_BODY_BYTES = 1024
 FEATURE_BYTES = 64 * 1024
@@ -61,16 +62,35 @@ class ScoreRequest(BaseModel):
         return value
 
 
+MomentumValue = Annotated[StrictFloat, Field(gt=-1)]
+VolatilityValue = Annotated[StrictFloat, Field(ge=0)]
+
+
 class FeatureItem(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     secid: str = Field(pattern=r"^\S+$")
-    momentum_5: StrictFloat | None
-    momentum_20: StrictFloat | None
-    momentum_60: StrictFloat | None
-    momentum_252: StrictFloat | None
-    volatility_20: StrictFloat | None
-    volatility_60: StrictFloat | None
+    momentum_5: MomentumValue | None
+    momentum_20: MomentumValue | None
+    momentum_60: MomentumValue | None
+    momentum_252: MomentumValue | None
+    volatility_20: VolatilityValue | None
+    volatility_60: VolatilityValue | None
     log_turnover_60: StrictFloat
+
+    @model_validator(mode="after")
+    def check_windows(self):
+        # build_panel requires every return in the trailing window to be present.
+        shorter_missing = False
+        for window in MOMENTUM:
+            missing = getattr(self, f"momentum_{window}") is None
+            if shorter_missing and not missing:
+                raise ValueError("Longer window requires a complete shorter window")
+            if window in VOLATILITY:
+                volatility_missing = getattr(self, f"volatility_{window}") is None
+                if missing != volatility_missing:
+                    raise ValueError("Inconsistent momentum and volatility windows")
+            shorter_missing = missing
+        return self
 
     def vector(self) -> list[float | None]:
         values = {name: getattr(self, name) for name in CONTINUOUS}
@@ -209,7 +229,7 @@ def create_app(scorer: Scorer) -> FastAPI:
                 Item(secid=name, score=value)
                 for name, value in zip(session.secids, values, strict=True)
             ]
-            counts = Counter(item.score for item in items)
+            groups = ScoreGroups(item.score for item in items)
             return Scores(
                 **version,
                 date=query.date,
@@ -218,9 +238,9 @@ def create_app(scorer: Scorer) -> FastAPI:
                 assumed_feature_available_at=session.assumed_feature_available_at,
                 model_month=scorer.month,
                 source=source,
-                distinct_scores=len(counts),
-                tied_fraction=sum(n for n in counts.values() if n > 1) / len(items),
-                constant_score=len(counts) == 1,
+                distinct_scores=groups.distinct_scores,
+                tied_fraction=groups.tied_fraction,
+                constant_score=groups.constant_score,
                 items=sorted(items, key=lambda row: (-row.score, row.secid)),
             )
         except Exception as exc:

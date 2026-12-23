@@ -74,6 +74,7 @@
       "paths": [
         "src/moex_portfolio/inference.py",
         "src/moex_portfolio/api.py",
+        "src/moex_portfolio/score_groups.py",
         "scripts/serve.py",
         "scripts/verify_release.py",
         "examples/features.json",
@@ -81,6 +82,7 @@
         "tests/test_inference.py",
         "tests/test_api.py",
         "tests/test_api_acceptance.py",
+        "tests/test_api_guardrails.py",
         "tests/test_load.py"
       ],
       "depends_on": [
