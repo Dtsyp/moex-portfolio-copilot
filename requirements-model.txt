@@ -1,0 +1,6 @@
+# A single installation includes the pinned data collection, EDA, ML and test tools.
+-r requirements-eda.txt
+joblib==1.5.3
+lightgbm==4.6.0
+scikit-learn==1.8.0
+threadpoolctl==3.6.0

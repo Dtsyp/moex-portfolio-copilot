@@ -1,0 +1,62 @@
+{
+  "experiment": "hw3-fixed-cohort-price-v1",
+  "snapshot": {
+    "config_sha256": "7e4a2c4347ca7af2bd89d7bc1f48bf3c4671369c1dbad874b1c79cd3cda622e2",
+    "source_fingerprint": "1aeea35fd4d0662ef1c12816fa50f1202d7feffffe799e20e0d85f06b7843635",
+    "processed_sha256": {
+      "candles": "c0ba6d7179844df5fc88d71e4ffae9acdad788f52b391641f19828f41afe6b22",
+      "index_snapshots": "d475866e2ad2c58a5bd2387c24c9748b2076ac3f0f66aad95c6cfbaf65bf7307",
+      "history": "be201136ec688056d1a9af82945582d88e14b3780cb668f992e5cee10dffdd7d",
+      "benchmark": "03c1d2205c7fb0b9dbb37648564a033f138549aa7e3330a6663237d58807f18b",
+      "fx": "8a8eabfe5c484c1eb28129a5f14cd9bdf2673357deaa81cebea293a9b3d3ee84",
+      "key_rate": "2e48c87fd77e808895f5a8193da326b5e2a1abd1d58975c6b914f0e1cbb39b2a",
+      "news": "b351195bd9e2470de6103d3948a1cd17f1258e45b09dd593560cc5c2f1ec1546"
+    }
+  },
+  "cohort_date": "2015-03-31",
+  "universe_size": 40,
+  "horizons": [
+    5,
+    20
+  ],
+  "outer_first_month": "2019-01",
+  "outer_last_month": "2024-12",
+  "inner_months": 12,
+  "seed": 20261129,
+  "threads": 2,
+  "ridge_alphas": [
+    10.0,
+    1.0
+  ],
+  "boosting": {
+    "leaves": [
+      7,
+      15
+    ],
+    "learning_rate": 0.05,
+    "min_data_in_leaf": 100,
+    "lambda_l2": 1.0,
+    "max_trees": 64,
+    "patience": 8
+  },
+  "repeat_atol": 1e-12,
+  "expected": {
+    "cohort": 50,
+    "calendar_dates": 2508,
+    "outer_dates": 1500,
+    "per_horizon": {
+      "5": {
+        "selected_rows": 59272,
+        "labels": 58727,
+        "core_dates": 1488,
+        "anchor_core_dates": 298
+      },
+      "20": {
+        "selected_rows": 59272,
+        "labels": 57384,
+        "core_dates": 1458,
+        "anchor_core_dates": 73
+      }
+    }
+  }
+}

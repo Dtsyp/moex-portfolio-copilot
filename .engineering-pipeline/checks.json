@@ -1,0 +1,108 @@
+{
+  "components": {
+    "data": {
+      "paths": [
+        "src/moex_portfolio/data.py",
+        "configs/eda.json",
+        "tests/test_data.py",
+        "scripts/download_data.py",
+        "src/moex_portfolio/__init__.py"
+      ],
+      "depends_on": [],
+      "slice_checks": [
+        [
+          "python",
+          "-m",
+          "pytest",
+          "-q",
+          "tests/test_data.py"
+        ]
+      ]
+    },
+    "eda": {
+      "paths": [
+        "src/moex_portfolio/eda.py",
+        "tests/test_eda.py",
+        "scripts/run_eda.py",
+        "reports/eda/**",
+        "notebooks/01_eda.ipynb"
+      ],
+      "depends_on": [
+        "data"
+      ],
+      "slice_checks": [
+        [
+          "python",
+          "-m",
+          "pytest",
+          "-q",
+          "tests/test_eda.py"
+        ]
+      ]
+    },
+    "modeling": {
+      "paths": [
+        "src/moex_portfolio/model*.py",
+        "src/moex_portfolio/training*.py",
+        "tests/test_model*.py",
+        "tests/test_training*.py",
+        "scripts/*model*.py",
+        "scripts/*train*.py",
+        "configs/*model*.json",
+        "requirements*.txt",
+        "requirements*.in",
+        "pyproject.toml",
+        ".github/workflows/*",
+        "Makefile",
+        ".pre-commit-config.yaml",
+        ".gitignore"
+      ],
+      "depends_on": [
+        "data",
+        "eda"
+      ],
+      "slice_checks": [
+        [
+          "make",
+          "lint",
+          "test"
+        ]
+      ]
+    },
+    "report": {
+      "paths": [
+        "README.md",
+        "docs/**",
+        "reports/model*/**",
+        "notebooks/*model*.ipynb"
+      ],
+      "depends_on": [
+        "modeling"
+      ],
+      "slice_checks": [
+        [
+          "git",
+          "diff",
+          "--check",
+          "HEAD"
+        ]
+      ]
+    }
+  },
+  "full_checks": [
+    [
+      "make",
+      "lint",
+      "test"
+    ],
+    [
+      "git",
+      "diff",
+      "--check",
+      "HEAD"
+    ]
+  ],
+  "gate_cache": {
+    "enabled": false
+  }
+}
