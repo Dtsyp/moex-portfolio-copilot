@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,6 +26,21 @@ CONTINUOUS = (
     "log_turnover_60",
 )
 FEATURES = (*CONTINUOUS, *(f"{name}_missing" for name in CONTINUOUS))
+
+
+def model_config_sha(raw: bytes, *, recorded: str | None = None) -> str:
+    """Use LF for new runs, retaining a matching legacy HW3 byte identity."""
+    lf = raw.replace(b"\r\n", b"\n")
+    if b"\r" in lf:
+        raise ValueError("Unexpected carriage return in model.json")
+    canonical = hashlib.sha256(lf).hexdigest()
+    if recorded is None or recorded == canonical:
+        return canonical
+    # A checkout can switch EOLs without changing the blob. No JSON reformatting.
+    for variant in (raw, lf.replace(b"\n", b"\r\n")):
+        if hashlib.sha256(variant).hexdigest() == recorded:
+            return recorded
+    raise ValueError("Incompatible HW3 run metadata: model.json SHA-256 mismatch")
 
 
 @dataclass
