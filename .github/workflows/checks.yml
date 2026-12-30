@@ -2,9 +2,22 @@ name: Checks
 
 on: [push, pull_request]
 
+permissions:
+  contents: read
+
 jobs:
   checks:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: '1'
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      MKL_NUM_THREADS: '1'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -14,5 +27,15 @@ jobs:
           cache-dependency-path: |
             requirements-eda.txt
             requirements-model.txt
-      - run: python -m pip install -r requirements-model.txt
-      - run: make lint test
+            requirements-inference.txt
+      - run: python -m pip install -r requirements-inference.txt
+      - name: Lint and run the full suite
+        if: runner.os == 'Linux'
+        run: make lint test
+      - name: Exercise the inference and load clients on Windows
+        if: runner.os == 'Windows'
+        run: python -m pytest -q tests/test_api.py tests/test_api_acceptance.py tests/test_api_guardrails.py tests/test_inference.py tests/test_load.py
+      - name: Verify demo predictions against held-out predictions
+        run: python scripts/verify_release.py --mode demo
+      - name: Start the demo server and check both horizons over HTTP
+        run: python scripts/load_test.py --mode demo --smoke

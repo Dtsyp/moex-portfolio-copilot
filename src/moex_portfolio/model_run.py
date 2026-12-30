@@ -18,7 +18,7 @@ import pandas as pd
 from pandas.testing import assert_frame_equal
 
 from moex_portfolio.model_bootstrap import file_lock, prepare_market
-from moex_portfolio.model_data import FEATURES, build_panel
+from moex_portfolio.model_data import FEATURES, build_panel, model_config_sha
 from moex_portfolio.model_training import outer_calendar, walk_forward
 
 SCORES = ["ridge", "lightgbm", "momentum_12_1", "constant"]
@@ -170,8 +170,9 @@ def run_experiment(
     offline: bool = True,
 ):
     start, cpu = time.perf_counter(), time.process_time()
-    config_file = root / "configs/model.json"
-    config = json.loads(config_file.read_text())
+    raw = (root / "configs/model.json").read_bytes()
+    config = json.loads(raw)
+    config_hash = model_config_sha(raw)
     panel = build_panel(
         *prepare_market(root, config["snapshot"], offline=offline),
         horizons=tuple(config["horizons"]),
@@ -220,7 +221,7 @@ def run_experiment(
             if path.is_file()
         }
         # Include parameters and serialized models even when two configurations produce identical scores.
-        identity = {"config": file_sha(config_file), "files": private_hashes}
+        identity = {"config": config_hash, "files": private_hashes}
         run_id = hashlib.sha256(
             json.dumps(identity, sort_keys=True).encode()
         ).hexdigest()[:24]
@@ -230,7 +231,7 @@ def run_experiment(
         metadata = {
             "experiment": config["experiment"],
             "completed_at_utc": datetime.now(UTC).isoformat(),
-            "config_sha256": file_sha(config_file),
+            "config_sha256": config_hash,
             "snapshot": config["snapshot"],
             "config": {
                 k: v for k, v in config.items() if k not in {"snapshot", "expected"}

@@ -1,0 +1,2 @@
+# New HW3 runs use the SHA-256 of the LF version of this file.
+configs/model.json text eol=lf
